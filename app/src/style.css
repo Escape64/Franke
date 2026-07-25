@@ -532,7 +532,7 @@ body {
   padding: 3px 10px;
   font-size: 12px;
   cursor: pointer;
-  margin-left: 6px;
+  white-space: nowrap;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
 }
 
@@ -759,10 +759,14 @@ body {
 }
 
 /* --- Предложения (suggest mode) --- */
+/* Панель действий над выделением: НЕ в потоке текста (иначе раздвигает абзац
+   и мешает выделять), а всплывашка поверх редактора — см. comments-editor.ts. */
 .cm-selection-actions {
-  display: inline-flex;
+  position: fixed;
+  z-index: 70;
+  display: flex;
   gap: 4px;
-  margin-left: 6px;
+  padding: 0;
 }
 
 .cm-suggest-add-btn {
@@ -1230,7 +1234,11 @@ header .spacer {
 /* --- Отрисованная таблица (live-markdown.ts) --- */
 .cm-table-wrap {
   display: block;
-  margin: 8px 0;
+  /* Отступ снизу заметный: сразу под таблицей лежит кнопка «+» (добавить
+     строку), и без зазора клик «поставить курсор после таблицы» попадал в неё.
+     Сверху и слева — место под ручки строк и столбцов. */
+  margin: 8px 0 16px;
+  padding: 16px 0 0 18px;
   max-width: 100%;
 }
 
@@ -1305,7 +1313,7 @@ header .spacer {
 
 .cm-table-addrow {
   width: calc(100% - 20px);
-  height: 20px;
+  height: 14px;
   border-top: none;
 }
 
@@ -1318,4 +1326,55 @@ header .spacer {
 .cm-table-addrow:hover {
   background: #f0eefb;
   color: var(--accent);
+}
+
+/* Ручки строк и столбцов (как в Obsidian): видны при наведении на таблицу,
+   клик выделяет строку/столбец и открывает меню удаления. Лежат ВНУТРИ ячеек
+   (абсолютно), поэтому сами подстраиваются под ширину колонок; из текста
+   ячейки исключаются через UI_ONLY в live-markdown.ts. */
+.cm-md-table th,
+.cm-md-table td {
+  position: relative;
+}
+
+.cm-table-handle {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: transparent;
+  cursor: pointer;
+  user-select: none;
+  font-size: 11px;
+  line-height: 1;
+  border-radius: 3px;
+}
+
+.cm-table-handle-col {
+  top: -14px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 30px;
+  height: 12px;
+}
+
+.cm-table-handle-row {
+  left: -16px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 12px;
+  height: 30px;
+}
+
+.cm-table-wrap:hover .cm-table-handle {
+  color: #b3aca0;
+}
+
+.cm-table-handle:hover {
+  background: #f0eefb;
+  color: var(--accent);
+}
+
+.cm-td-selected {
+  background: #f2effc;
 }
