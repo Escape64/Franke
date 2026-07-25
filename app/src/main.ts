@@ -13,7 +13,13 @@ import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
 import type { Extension } from '@codemirror/state'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
-import { liveMarkdown } from './live-markdown'
+import {
+  liveMarkdown,
+  setTableAnnotations,
+  openTableAnnotation,
+  isInsideTable,
+  sanitizeTableText
+} from './live-markdown'
 import { editorContextMenu } from './editor-menu'
 import { formattingKeymap } from './editor-commands'
 import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next'
@@ -340,7 +346,19 @@ async function activateSession(next: NoteSession, title: string) {
       },
       session.canComment // кнопки «Комментировать»/«Предложить» — и комментатору
     ),
-    suggestionsExtension((id) => openSuggestionInPanel(id))
+    suggestionsExtension((id) => openSuggestionInPanel(id)),
+    // Клик по подсветке/предложению ВНУТРИ таблицы: обработчики
+    // comments-editor/suggestions-editor туда не достают (блочный виджет гасит
+    // события), поэтому виджет шлёт эффект, а панель открываем отсюда.
+    EditorView.updateListener.of((u) => {
+      for (const tr of u.transactions) {
+        for (const e of tr.effects) {
+          if (!e.is(openTableAnnotation)) continue
+          if (e.value.kind === 'comment') openThreadInPanel(e.value.id)
+          else openSuggestionInPanel(e.value.id)
+        }
+      }
+    })
   ]
   // Правка текста — только редактору. Комментатору ставим лишь readOnly:
   // правки блокируются, но выделение работает (иначе кнопки «Комментировать»/
@@ -398,7 +416,14 @@ function mountComments(sess: NoteSession): () => void {
 
   const refresh = () => {
     const views = threadViews(ydoc, ytext)
-    safeDispatchEffects([setCommentRanges.of(views)])
+    // Второй эффект — для таблиц: внутри блочного виджета mark-декорации не
+    // рисуются, подсветку там кладёт сам виджет (см. live-markdown.ts).
+    safeDispatchEffects([
+      setCommentRanges.of(views),
+      setTableAnnotations.of({
+        comments: views.map((v) => ({ id: v.id, from: v.from, to: v.to, resolved: v.resolved }))
+      })
+    ])
     renderCommentsPanel(views)
     renderMentionBell(views)
   }
@@ -473,7 +498,17 @@ function mountSuggestions(sess: NoteSession): () => void {
   let knownCount = 0
   const refresh = () => {
     const views = suggestionViews(ydoc, ytext)
-    safeDispatchEffects([setSuggestRanges.of(views)])
+    safeDispatchEffects([
+      setSuggestRanges.of(views),
+      setTableAnnotations.of({
+        suggestions: views.map((v) => ({
+          id: v.id,
+          from: v.from,
+          to: v.to,
+          newText: v.newText
+        }))
+      })
+    ])
     renderSuggestions(views)
     if (views.length > knownCount) showPanel()
     knownCount = views.length
@@ -535,14 +570,23 @@ function suggestionComposer(oldText: string): HTMLElement {
   })
   box.querySelector('#new-suggestion-send')!.addEventListener('click', () => {
     if (!session || !pendingSuggestion) return
-    const newText = box.querySelector<HTMLTextAreaElement>('#new-suggestion-text')!.value
+    const raw = box.querySelector<HTMLTextAreaElement>('#new-suggestion-text')!.value
+    // Предложение внутри таблицы не должно ломать разметку: перенос строки или
+    // `|` в предлагаемом тексте разорвут строку таблицы в момент принятия.
+    const inTable = view ? isInsideTable(view.state, pendingSuggestion.from, pendingSuggestion.to) : false
+    const newText = inTable ? sanitizeTableText(raw) : raw
     const u = currentUser()
-    createSuggestion(session.ydoc, session.ytext, pendingSuggestion.from, pendingSuggestion.to, {
+    // Гасим композер ДО записи в CRDT. Observer карты предложений срабатывает
+    // СИНХРОННО внутри createSuggestion, и если сбросить pendingSuggestion
+    // после, перерисовка увидит его живым и вернёт форму на экран — второго
+    // refresh уже не будет, форма останется висеть навсегда.
+    const { from, to } = pendingSuggestion
+    pendingSuggestion = null
+    createSuggestion(session.ydoc, session.ytext, from, to, {
       author: u.name,
       color: u.color,
       newText
     })
-    pendingSuggestion = null
     // refresh произойдёт по observer'у карты предложений
   })
   return box
@@ -837,8 +881,11 @@ function newCommentComposer(quote: string): HTMLElement {
   box.querySelector('#new-comment-send')!.addEventListener('click', () => {
     const text = box.querySelector<HTMLTextAreaElement>('#new-comment-text')!.value.trim()
     if (!text || !session || !pendingComment) return
-    createThread(session.ydoc, session.ytext, pendingComment.from, pendingComment.to, msg(text))
+    // Сброс ДО записи в CRDT — см. тот же порядок в suggestionComposer:
+    // observer карты комментариев срабатывает синхронно внутри createThread.
+    const { from, to } = pendingComment
     pendingComment = null
+    createThread(session.ydoc, session.ytext, from, to, msg(text))
     // refresh произойдёт по observer'у карты комментариев
   })
   return box
