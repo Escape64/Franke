@@ -264,6 +264,57 @@ export async function writeShareMeta(rel: string, meta: ShareMeta): Promise<void
   await writeTextFile(shareMetaPath(rel), JSON.stringify(meta))
 }
 
+// --- Удаление, дублирование, показ в проводнике ---
+
+/**
+ * Удаление — в СИСТЕМНУЮ корзину (команда move_to_trash в Rust), не безвозвратно.
+ * Вместе с .md уезжают его sidecar и share-мета: иначе в .franke копился бы
+ * мусор, а восстановление файла из корзины дало бы заметку без истории.
+ */
+export async function trashNote(rel: string): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  await invoke('move_to_trash', {
+    paths: [absPath(rel), sidecarPath(rel), shareMetaPath(rel)]
+  })
+}
+
+/** Удалить папку целиком вместе с её поддеревом в .franke. */
+export async function trashFolder(rel: string): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  await invoke('move_to_trash', {
+    paths: [absPath(rel), `${vaultRoot}/${SIDECAR_DIR}/${rel}`]
+  })
+}
+
+/**
+ * Копия заметки. Sidecar и share-мета НЕ копируются намеренно: docId — адрес
+ * комнаты, и дубликат с тем же docId редактировался бы совместно с оригиналом.
+ * Копия получает свою историю с чистого листа.
+ */
+export async function duplicateNote(rel: string, newRel: string): Promise<void> {
+  await writeNote(newRel, (await readNote(rel)) ?? '')
+}
+
+/** Рекурсивная копия папки: структура + тексты .md (служебные данные — нет). */
+export async function duplicateFolder(rel: string, newRel: string): Promise<void> {
+  const { folders, notes } = await listEntries()
+  await createFolder(newRel)
+  for (const f of folders) {
+    if (f === rel || !f.startsWith(rel + '/')) continue
+    await createFolder(newRel + f.slice(rel.length))
+  }
+  for (const n of notes) {
+    if (!n.startsWith(rel + '/')) continue
+    await duplicateNote(n, newRel + n.slice(rel.length))
+  }
+}
+
+/** Показать файл/папку в Finder (или проводнике системы). */
+export async function revealInFileManager(rel: string): Promise<void> {
+  const { revealItemInDir } = await import('@tauri-apps/plugin-opener')
+  await revealItemInDir(absPath(rel))
+}
+
 async function ensureParentDir(fileAbs: string): Promise<void> {
   const dir = fileAbs.slice(0, fileAbs.lastIndexOf('/'))
   if (!(await exists(dir))) {

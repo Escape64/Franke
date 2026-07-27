@@ -267,6 +267,199 @@ function deleteTableRow(view: EditorView, wrap: HTMLElement, blockStart: number,
   view.dispatch({ changes: dropLine(rowIndex) })
 }
 
+/**
+ * Границы ячейки внутри строки: [начало содержимого, конец содержимого).
+ * Считаются по неэкранированным `|`, поэтому правки точечные — соседние
+ * ячейки не переписываются и якоря комментариев в них живы.
+ */
+function cellSpan(lineText: string, index: number): { from: number; to: number } | null {
+  const p = pipePositions(lineText)
+  if (p.length < index + 2) return null
+  return { from: p[index] + 1, to: p[index + 1] }
+}
+
+/** Вставить пустую строку таблицы перед строкой lineIdx (или после последней). */
+function insertTableRow(
+  view: EditorView,
+  wrap: HTMLElement,
+  blockStart: number,
+  lineIdx: number,
+  below: boolean
+) {
+  commitTableDom(view, wrap, blockStart)
+  const lines = tableLines(view.state, blockStart)
+  if (!lines.length) return
+  const cols = parseCells(lines[0].text).length
+  const blank = buildRow(Array(cols).fill(''))
+  // Вставка (а не перезапись строк) — якоря во всей таблице сохраняются.
+  const at = below ? Math.min(lineIdx, lines.length - 1) : Math.max(lineIdx, 2)
+  view.dispatch(
+    below
+      ? { changes: { from: lines[at].to, insert: `\n${blank}` } }
+      : { changes: { from: lines[at].from, insert: `${blank}\n` } }
+  )
+}
+
+/** Копия строки сразу под ней. */
+function duplicateTableRow(view: EditorView, wrap: HTMLElement, blockStart: number, lineIdx: number) {
+  commitTableDom(view, wrap, blockStart)
+  const lines = tableLines(view.state, blockStart)
+  const l = lines[lineIdx]
+  if (!l) return
+  view.dispatch({ changes: { from: l.to, insert: `\n${l.text}` } })
+}
+
+/** Поменять местами две строки тела (шапку и разделитель не трогаем). */
+function moveTableRow(
+  view: EditorView,
+  wrap: HTMLElement,
+  blockStart: number,
+  lineIdx: number,
+  dir: -1 | 1
+) {
+  commitTableDom(view, wrap, blockStart)
+  const lines = tableLines(view.state, blockStart)
+  const a = lines[lineIdx]
+  const b = lines[lineIdx + dir]
+  if (!a || !b || lineIdx < 2 || lineIdx + dir < 2) return
+  // Обмен текстами строк: якоря в этих двух строках не переживут (перестановка
+  // для Yjs — это перезапись), в остальной таблице сохраняются.
+  view.dispatch({
+    changes: [
+      { from: a.from, to: a.to, insert: b.text },
+      { from: b.from, to: b.to, insert: a.text }
+    ].sort((x, y) => x.from - y.from)
+  })
+}
+
+/** Сортировка тела таблицы по столбцу. */
+function sortTableByColumn(
+  view: EditorView,
+  wrap: HTMLElement,
+  blockStart: number,
+  colIndex: number,
+  asc: boolean
+) {
+  commitTableDom(view, wrap, blockStart)
+  const lines = tableLines(view.state, blockStart)
+  if (lines.length < 4) return // нечего сортировать
+  const body = lines.slice(2)
+  const key = (text: string) => parseCells(text)[colIndex]?.text ?? ''
+  const sorted = [...body].sort(
+    (x, y) => (asc ? 1 : -1) * key(x.text).localeCompare(key(y.text), 'ru', { numeric: true })
+  )
+  view.dispatch({
+    changes: {
+      from: body[0].from,
+      to: body[body.length - 1].to,
+      insert: sorted.map((l) => l.text).join('\n')
+    }
+  })
+}
+
+/** Вставить пустой столбец слева/справа от colIndex. */
+function insertTableColumn(
+  view: EditorView,
+  wrap: HTMLElement,
+  blockStart: number,
+  colIndex: number,
+  right: boolean
+) {
+  commitTableDom(view, wrap, blockStart)
+  const lines = tableLines(view.state, blockStart)
+  if (!lines.length) return
+  const at = right ? colIndex + 1 : colIndex
+  const changes: { from: number; insert: string }[] = []
+  for (const l of lines) {
+    const p = pipePositions(l.text)
+    // Точка вставки — сразу после трубы, открывающей ячейку `at`
+    // (для крайнего правого — после последней трубы минус её ячейка).
+    const pos = at < p.length - 1 ? p[at] + 1 : p[p.length - 1]
+    if (pos === undefined) continue
+    changes.push({
+      from: l.from + pos,
+      insert: isDelimiterRow(l.text) ? ' --- |' : '   |'
+    })
+  }
+  if (changes.length) view.dispatch({ changes })
+}
+
+/** Копия столбца сразу справа от него. */
+function duplicateTableColumn(
+  view: EditorView,
+  wrap: HTMLElement,
+  blockStart: number,
+  colIndex: number
+) {
+  commitTableDom(view, wrap, blockStart)
+  const lines = tableLines(view.state, blockStart)
+  const changes: { from: number; insert: string }[] = []
+  for (const l of lines) {
+    const span = cellSpan(l.text, colIndex)
+    const p = pipePositions(l.text)
+    if (!span || p.length < colIndex + 2) continue
+    const body = l.text.slice(span.from, span.to)
+    changes.push({ from: l.from + p[colIndex + 1] + 1, insert: `${body}|` })
+  }
+  if (changes.length) view.dispatch({ changes })
+}
+
+/** Поменять местами столбец и соседний. */
+function moveTableColumn(
+  view: EditorView,
+  wrap: HTMLElement,
+  blockStart: number,
+  colIndex: number,
+  dir: -1 | 1
+) {
+  commitTableDom(view, wrap, blockStart)
+  const lines = tableLines(view.state, blockStart)
+  const other = colIndex + dir
+  if (other < 0) return
+  const changes: { from: number; to: number; insert: string }[] = []
+  for (const l of lines) {
+    const a = cellSpan(l.text, colIndex)
+    const b = cellSpan(l.text, other)
+    if (!a || !b) continue
+    changes.push({ from: l.from + a.from, to: l.from + a.to, insert: l.text.slice(b.from, b.to) })
+    changes.push({ from: l.from + b.from, to: l.from + b.to, insert: l.text.slice(a.from, a.to) })
+  }
+  if (changes.length) view.dispatch({ changes: changes.sort((x, y) => x.from - y.from) })
+}
+
+/** Выравнивание столбца — это разметка в строке-разделителе (`:---`, `:---:`). */
+function alignTableColumn(
+  view: EditorView,
+  wrap: HTMLElement,
+  blockStart: number,
+  colIndex: number,
+  align: 'left' | 'center' | 'right'
+) {
+  commitTableDom(view, wrap, blockStart)
+  const lines = tableLines(view.state, blockStart)
+  const delim = lines[1]
+  if (!delim) return
+  const span = cellSpan(delim.text, colIndex)
+  if (!span) return
+  const mark = align === 'left' ? ':---' : align === 'center' ? ':---:' : '---:'
+  view.dispatch({
+    changes: { from: delim.from + span.from, to: delim.from + span.to, insert: ` ${mark} ` }
+  })
+}
+
+/** Выравнивание колонок из строки-разделителя (для отрисовки ячеек). */
+function columnAlignments(delimiterRow: Cell[] | undefined): (string | null)[] {
+  return (delimiterRow ?? []).map((c) => {
+    const t = c.text.trim()
+    const l = t.startsWith(':')
+    const r = t.endsWith(':')
+    if (l && r) return 'center'
+    if (r) return 'right'
+    if (l) return 'left'
+    return null
+  })
+}
+
 /** Удалить столбец таблицы (последний столбец = удалить таблицу). */
 function deleteTableColumn(
   view: EditorView,
@@ -644,6 +837,10 @@ class TableWidget extends WidgetType {
     const makeCell = (tag: 'th' | 'td', rowInLines: number, cellIndex: number, cell: Cell) => {
       const cellEl = document.createElement(tag)
       this.paintCell(cellEl, (lineStarts[rowInLines] ?? this.blockStart) + cell.start, cell.text)
+      // Выравнивание задаётся строкой-разделителем (`:---`, `:---:`, `---:`),
+      // иначе пункты меню «Выровнять…» меняли бы markdown без видимого эффекта.
+      const align = aligns[cellIndex]
+      if (align) cellEl.style.textAlign = align
       // data-cell есть у ЛЮБОЙ ячейки, не только редактируемой: по нему
       // считается диапазон выделения, а комментатор (readOnly) должен уметь
       // комментировать таблицу, хоть и не может её править.
@@ -685,6 +882,7 @@ class TableWidget extends WidgetType {
     // таблица выглядела сломанной. Недостающие ячейки указывают на конец
     // строки, поэтому первая же правка приводит строку к нужному числу колонок.
     const colCount = (rows[0] ?? []).length
+    const aligns = columnAlignments(rows[1])
     const rowCells = (r: number): Cell[] => {
       const cs = rows[r] ?? []
       if (cs.length >= colCount) return cs
@@ -715,35 +913,177 @@ class TableWidget extends WidgetType {
     table.appendChild(tbody)
     rowBox.appendChild(table)
 
-    // Ручки строк и столбцов (как в Obsidian): появляются при наведении на
-    // таблицу, клик выделяет строку/столбец и открывает меню удаления.
+    // Ручки строк и столбцов (как в Obsidian): появляются при наведении,
+    // ЛКМ выделяет строку/столбец, ПКМ открывает меню операций над ним.
+    // Меню висит ИМЕННО на ручке: внутри ячейки правый клик его не открывает.
     if (editable) {
       const clearSelection = () =>
         wrap.querySelectorAll('.cm-td-selected').forEach((el) => el.classList.remove('cm-td-selected'))
 
-      const showMenu = (anchor: HTMLElement, label: string, run: () => void) => {
+      const select = (kind: 'col' | 'row', index: number) => {
+        clearSelection()
+        const sel =
+          kind === 'col'
+            ? wrap.querySelectorAll(`[data-cell$=":${index}"]`)
+            : wrap.querySelectorAll(`[data-cell^="${index}:"]`)
+        sel.forEach((el) => el.classList.add('cm-td-selected'))
+      }
+
+      interface Item {
+        label?: string
+        separator?: boolean
+        run?: () => void
+      }
+
+      const showMenu = (x: number, y: number, items: Item[]) => {
         document.querySelectorAll('.cm-table-menu').forEach((m) => m.remove())
         const menu = document.createElement('div')
         menu.className = 'ctx-menu cm-table-menu'
-        const btn = document.createElement('button')
-        btn.className = 'ctx-item'
-        btn.innerHTML = `<span>${label}</span>`
-        btn.addEventListener('click', () => {
-          menu.remove()
-          run()
-        })
-        menu.appendChild(btn)
+        for (const it of items) {
+          if (it.separator) {
+            const hr = document.createElement('div')
+            hr.className = 'ctx-sep'
+            menu.appendChild(hr)
+            continue
+          }
+          const btn = document.createElement('button')
+          btn.className = 'ctx-item'
+          btn.innerHTML = `<span>${it.label}</span>`
+          btn.addEventListener('click', () => {
+            menu.remove()
+            clearSelection()
+            it.run?.()
+          })
+          menu.appendChild(btn)
+        }
         document.body.appendChild(menu)
-        const r = anchor.getBoundingClientRect()
-        menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8))}px`
-        menu.style.top = `${Math.min(r.bottom + 4, window.innerHeight - menu.offsetHeight - 8)}px`
-        const close = (e: MouseEvent) => {
-          if (menu.contains(e.target as Node)) return
+        menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8))}px`
+        menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8))}px`
+        const close = (e: MouseEvent | KeyboardEvent) => {
+          if (e instanceof MouseEvent && menu.contains(e.target as Node)) return
           menu.remove()
           clearSelection()
           document.removeEventListener('mousedown', close, true)
+          document.removeEventListener('keydown', onKey, true)
         }
-        setTimeout(() => document.addEventListener('mousedown', close, true), 0)
+        const onKey = (e: KeyboardEvent) => {
+          if (e.key === 'Escape') close(e)
+        }
+        setTimeout(() => {
+          document.addEventListener('mousedown', close, true)
+          document.addEventListener('keydown', onKey, true)
+        }, 0)
+      }
+
+      const start = this.blockStart
+      const lastRow = rows.length - 1
+
+      const rowItems = (r: number): Item[] => {
+        const isHeader = r === 0
+        const items: Item[] = []
+        if (!isHeader) {
+          items.push({
+            label: 'Добавить строку сверху',
+            run: () => insertTableRow(view, wrap, start, r, false)
+          })
+        }
+        items.push({
+          label: 'Добавить строку снизу',
+          // У шапки «снизу» — это первая строка тела, разделитель не трогаем.
+          run: () =>
+            isHeader
+              ? insertTableRow(view, wrap, start, 2, false)
+              : insertTableRow(view, wrap, start, r, true)
+        })
+        if (!isHeader) {
+          const canUp = r > 2
+          const canDown = r < lastRow
+          if (canUp || canDown) items.push({ separator: true })
+          if (canUp) {
+            items.push({
+              label: 'Переместить строку вверх',
+              run: () => moveTableRow(view, wrap, start, r, -1)
+            })
+          }
+          if (canDown) {
+            items.push({
+              label: 'Переместить строку вниз',
+              run: () => moveTableRow(view, wrap, start, r, 1)
+            })
+          }
+          items.push({ separator: true })
+          items.push({
+            label: 'Продублировать строку',
+            run: () => duplicateTableRow(view, wrap, start, r)
+          })
+        } else {
+          items.push({ separator: true })
+        }
+        items.push({
+          label: isHeader ? 'Удалить строку заголовков' : 'Удалить строку',
+          run: () => deleteTableRow(view, wrap, start, r)
+        })
+        return items
+      }
+
+      const colItems = (c: number): Item[] => {
+        const items: Item[] = [
+          {
+            label: 'Сортировка по столбцу (от А до Я)',
+            run: () => sortTableByColumn(view, wrap, start, c, true)
+          },
+          {
+            label: 'Сортировка по столбцу (от Я до А)',
+            run: () => sortTableByColumn(view, wrap, start, c, false)
+          },
+          { separator: true },
+          {
+            label: 'Добавить столбец слева',
+            run: () => insertTableColumn(view, wrap, start, c, false)
+          },
+          {
+            label: 'Добавить столбец справа',
+            run: () => insertTableColumn(view, wrap, start, c, true)
+          }
+        ]
+        const canLeft = c > 0
+        const canRight = c < colCount - 1
+        if (canLeft || canRight) items.push({ separator: true })
+        if (canLeft) {
+          items.push({
+            label: 'Переместить столбец влево',
+            run: () => moveTableColumn(view, wrap, start, c, -1)
+          })
+        }
+        if (canRight) {
+          items.push({
+            label: 'Переместить столбец вправо',
+            run: () => moveTableColumn(view, wrap, start, c, 1)
+          })
+        }
+        items.push({ separator: true })
+        items.push({
+          label: 'Выровнять по левому краю',
+          run: () => alignTableColumn(view, wrap, start, c, 'left')
+        })
+        items.push({
+          label: 'Выровнять по середине',
+          run: () => alignTableColumn(view, wrap, start, c, 'center')
+        })
+        items.push({
+          label: 'Выровнять по правому краю',
+          run: () => alignTableColumn(view, wrap, start, c, 'right')
+        })
+        items.push({ separator: true })
+        items.push({
+          label: 'Продублировать столбец',
+          run: () => duplicateTableColumn(view, wrap, start, c)
+        })
+        items.push({
+          label: 'Удалить столбец',
+          run: () => deleteTableColumn(view, wrap, start, c)
+        })
+        return items
       }
 
       const makeHandle = (kind: 'col' | 'row', index: number) => {
@@ -751,24 +1091,28 @@ class TableWidget extends WidgetType {
         h.className = `cm-table-handle cm-table-handle-${kind}`
         h.contentEditable = 'false'
         h.textContent = '⠿'
-        h.title = kind === 'col' ? 'Столбец' : 'Строка'
+        h.title = kind === 'col' ? 'Столбец — правый клик для меню' : 'Строка — правый клик для меню'
         h.addEventListener('mousedown', (e) => {
           e.preventDefault() // не уводим каретку в ячейку
           e.stopPropagation()
-          clearSelection()
-          const sel =
-            kind === 'col'
-              ? wrap.querySelectorAll(`[data-cell$=":${index}"]`)
-              : wrap.querySelectorAll(`[data-cell^="${index}:"]`)
-          sel.forEach((el) => el.classList.add('cm-td-selected'))
-          showMenu(h, kind === 'col' ? 'Удалить столбец' : 'Удалить строку', () =>
-            kind === 'col'
-              ? deleteTableColumn(view, wrap, this.blockStart, index)
-              : deleteTableRow(view, wrap, this.blockStart, index)
-          )
+          if (e.button !== 0) return
+          select(kind, index)
+        })
+        h.addEventListener('contextmenu', (e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          select(kind, index)
+          showMenu(e.clientX, e.clientY, kind === 'col' ? colItems(index) : rowItems(index))
         })
         return h
       }
+
+      // Внутри ячейки правый клик не должен открывать меню редактора: оно
+      // работает по выделению CodeMirror, которого внутри виджета нет.
+      wrap.addEventListener('contextmenu', (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+      })
 
       // Ручки добавляем ПОСЛЕ paintCell: он перезаписывает содержимое ячейки.
       Array.from(htr.children).forEach((th, ci) => th.appendChild(makeHandle('col', ci)))

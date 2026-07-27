@@ -53,6 +53,12 @@ import {
   getVaultRoot,
   vaultName,
   isObsidianVault,
+  trashNote,
+  trashFolder,
+  duplicateNote,
+  duplicateFolder,
+  revealInFileManager,
+  logFsError,
   type VaultEntries
 } from './vault'
 import {
@@ -1274,6 +1280,28 @@ async function startVaultMode() {
   let dragging: { kind: 'note' | 'folder'; rel: string } | null = null
   // Снимок последнего листинга — для проверки коллизий при дропе
   let snapshot: VaultEntries = { folders: [], notes: [] }
+  // Выделенная строка сайдбара. Это НЕ то же самое, что открытая заметка:
+  // выделить можно и папку, и от неё считается, куда создавать новое.
+  let selected: { kind: 'note' | 'folder'; rel: string } | null = null
+
+  /** Папка, внутрь которой создавать новое: выделенная папка, папка выделенной
+   *  заметки, иначе корень вольта. */
+  const targetDir = (): string =>
+    selected ? (selected.kind === 'folder' ? selected.rel : parentOf(selected.rel)) : ''
+
+  /**
+   * Выделение обязано пережить переименование и перенос. Иначе `selected`
+   * указывает на исчезнувший путь, и следующая «Новая заметка» создаст его
+   * заново: writeNote делает mkdir родителя, то есть воскресит папку под
+   * старым именем.
+   */
+  const remapSelected = (oldRel: string, newRel: string) => {
+    if (!selected) return
+    if (selected.rel === oldRel) selected = { ...selected, rel: newRel }
+    else if (selected.rel.startsWith(`${oldRel}/`)) {
+      selected = { ...selected, rel: newRel + selected.rel.slice(oldRel.length) }
+    }
+  }
 
   const parentOf = (rel: string) => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '')
   const baseOf = (rel: string) => rel.slice(rel.lastIndexOf('/') + 1)
@@ -1407,6 +1435,7 @@ async function startVaultMode() {
         session = null
       }
       await renameNote(d.rel, newRel)
+      remapSelected(d.rel, newRel)
       await refreshTree()
       if (wasActive) await open(newRel)
     } else {
@@ -1453,10 +1482,12 @@ async function startVaultMode() {
       return
     }
     const row = document.createElement('button')
-    row.className = 'tree-folder'
+    const isSel = selected?.kind === 'folder' && selected.rel === rel
+    row.className = 'tree-folder' + (isSel ? ' selected' : '')
     row.style.paddingLeft = indent
     row.textContent = `${collapsed.has(rel) ? '▸' : '▾'} ${baseOf(rel)}`
     row.addEventListener('click', () => {
+      selected = { kind: 'folder', rel }
       if (collapsed.has(rel)) collapsed.delete(rel)
       else collapsed.add(rel)
       void refreshTree()
@@ -1465,6 +1496,12 @@ async function startVaultMode() {
       e.preventDefault()
       renamingFolder = rel
       void refreshTree()
+    })
+    row.addEventListener('contextmenu', (e) => {
+      e.preventDefault()
+      selected = { kind: 'folder', rel }
+      void refreshTree()
+      showTreeMenu(e.clientX, e.clientY, { kind: 'folder', rel })
     })
     wireDrag(row, { kind: 'folder', rel })
     wireDrop(row, rel)
@@ -1488,14 +1525,25 @@ async function startVaultMode() {
       return
     }
     const item = document.createElement('button')
-    item.className = 'tree-item' + (rel === activeNote ? ' active' : '')
+    const isSel = selected?.kind === 'note' && selected.rel === rel
+    item.className =
+      'tree-item' + (rel === activeNote ? ' active' : '') + (isSel ? ' selected' : '')
     item.style.paddingLeft = indent
     item.textContent = base
-    item.addEventListener('click', () => void open(rel))
+    item.addEventListener('click', () => {
+      selected = { kind: 'note', rel }
+      void open(rel)
+    })
     item.addEventListener('dblclick', (e) => {
       e.preventDefault()
       renamingRel = rel
       void refreshTree()
+    })
+    item.addEventListener('contextmenu', (e) => {
+      e.preventDefault()
+      selected = { kind: 'note', rel }
+      void refreshTree()
+      showTreeMenu(e.clientX, e.clientY, { kind: 'note', rel })
     })
     wireDrag(item, { kind: 'note', rel })
     wireDrop(item, parentOf(rel))
@@ -1545,6 +1593,7 @@ async function startVaultMode() {
       }
     }
     await moveFolder(oldRel, newRel)
+    remapSelected(oldRel, newRel)
     await refreshTree()
     if (affected) await open(newRel + affected.slice(oldRel.length))
   }
@@ -1574,6 +1623,7 @@ async function startVaultMode() {
       session = null
     }
     await renameNote(oldRel, newRel)
+    remapSelected(oldRel, newRel)
     await refreshTree()
     if (wasActive) await open(newRel)
   }
@@ -1590,33 +1640,246 @@ async function startVaultMode() {
     await refreshTree()
   }
 
-  document.querySelector('#new-folder')!.addEventListener('click', async () => {
-    // Как с заметками: «Новая папка[ N]» без диалога, сразу инлайн-переименование
-    const { folders } = await listEntries()
-    const taken = new Set(folders.filter((f) => !f.includes('/')))
-    const base = 'Новая папка'
+  /** Свободное имя среди занятых: «База», «База 1», «База 2», … */
+  const freeName = (base: string, taken: Set<string>): string => {
     let name = base
     for (let n = 1; taken.has(name); n++) name = `${base} ${n}`
-    await createFolder(name)
-    renamingFolder = name
-    await refreshTree()
-  })
+    return name
+  }
 
-  document.querySelector('#new-note')!.addEventListener('click', async () => {
-    // Как в Obsidian: создаём «Без названия» (потом «Без названия 1», …) и сразу
-    // открываем — без диалога. Переименовать можно кнопкой ✎ по желанию.
+  /** Новая папка внутри dir (пусто = корень) + сразу инлайн-переименование. */
+  const newFolderIn = async (dir: string) => {
+    const { folders } = await listEntries()
+    const taken = new Set(
+      folders.filter((f) => parentOf(f) === dir).map(baseOf)
+    )
+    const name = freeName('Новая папка', taken)
+    const rel = dir ? `${dir}/${name}` : name
+    await createFolder(rel)
+    collapsed.delete(dir)
+    selected = { kind: 'folder', rel }
+    renamingFolder = rel
+    await refreshTree()
+  }
+
+  /** Новая заметка внутри dir (пусто = корень) и сразу открыть. */
+  const newNoteIn = async (dir: string) => {
     const notes = await listNotes()
     const taken = new Set(
-      notes.filter((r) => !r.includes('/')).map((r) => r.replace(/\.md$/, ''))
+      notes.filter((r) => parentOf(r) === dir).map((r) => baseOf(r).replace(/\.md$/, ''))
     )
-    const base = 'Без названия'
-    let name = base
-    for (let n = 1; taken.has(name); n++) name = `${base} ${n}`
-    const rel = `${name}.md`
+    const name = freeName('Без названия', taken)
+    const rel = `${dir ? `${dir}/` : ''}${name}.md`
     await createNote(rel)
+    collapsed.delete(dir)
+    selected = { kind: 'note', rel }
     await refreshTree()
     await open(rel)
+  }
+
+  // --- Действия над строкой сайдбара ---
+
+  type TreeTarget = { kind: 'note' | 'folder'; rel: string }
+
+  /** Копия рядом с оригиналом: «Имя копия», «Имя копия 1», … */
+  const doDuplicate = async (t: TreeTarget) => {
+    const dir = parentOf(t.rel)
+    try {
+      if (t.kind === 'note') {
+        const taken = new Set(
+          snapshot.notes
+            .filter((n) => parentOf(n) === dir)
+            .map((n) => baseOf(n).replace(/\.md$/, ''))
+        )
+        const name = freeName(`${baseOf(t.rel).replace(/\.md$/, '')} копия`, taken)
+        const newRel = `${dir ? `${dir}/` : ''}${name}.md`
+        await duplicateNote(t.rel, newRel)
+        await refreshTree()
+        selected = { kind: 'note', rel: newRel }
+        await open(newRel)
+      } else {
+        const taken = new Set(snapshot.folders.filter((f) => parentOf(f) === dir).map(baseOf))
+        const name = freeName(`${baseOf(t.rel)} копия`, taken)
+        const newRel = `${dir ? `${dir}/` : ''}${name}`
+        await duplicateFolder(t.rel, newRel)
+        selected = { kind: 'folder', rel: newRel }
+        await refreshTree()
+      }
+    } catch (e) {
+      void logFsError(`duplicate(${t.rel})`, e)
+      notify('Не удалось создать копию')
+    }
+  }
+
+  /** Удаление — в системную корзину, с подтверждением: операция для файлов. */
+  const doDelete = async (t: TreeTarget) => {
+    const name = baseOf(t.rel).replace(/\.md$/, '')
+    const inside =
+      t.kind === 'folder' ? snapshot.notes.filter((n) => n.startsWith(`${t.rel}/`)).length : 0
+    const what =
+      t.kind === 'folder'
+        ? `папку «${name}»${inside ? ` и заметок внутри: ${inside}` : ''}`
+        : `заметку «${name}»`
+    const ok = await askConfirm(
+      `Удалить ${what}? Файлы уедут в корзину — восстановить можно оттуда.`,
+      'Удалить'
+    )
+    if (!ok) return
+
+    // Если удаляем открытую заметку (или папку с ней) — сначала закрываем сессию,
+    // иначе автосохранение тут же воссоздаст файл на диске.
+    const hitsActive =
+      !!activeNote &&
+      (t.kind === 'note' ? activeNote === t.rel : activeNote.startsWith(`${t.rel}/`))
+    if (hitsActive) {
+      activeNote = null
+      await session?.destroy()
+      session = null
+    }
+    try {
+      if (t.kind === 'note') await trashNote(t.rel)
+      else await trashFolder(t.rel)
+    } catch (e) {
+      void logFsError(`trash(${t.rel})`, e)
+      notify('Не удалось удалить — подробности в логе')
+      return
+    }
+    selected = null
+    await refreshTree()
+    if (!hitsActive) return
+    // Редактор не должен остаться с текстом удалённой заметки: открываем
+    // соседнюю, а если вольт опустел — гасим редактор совсем.
+    if (snapshot.notes.length) {
+      await open(snapshot.notes[0])
+    } else {
+      detachComments?.()
+      detachSuggestions?.()
+      detachComments = null
+      detachSuggestions = null
+      view?.destroy()
+      view = null
+      docNameEl.textContent = ''
+      renderShareButton()
+    }
+  }
+
+  // «Поделиться» и «История версий» работают с ОТКРЫТОЙ заметкой, поэтому из
+  // меню сначала открываем её, затем переиспользуем уже готовые обработчики.
+  const shareFromTree = async (rel: string) => {
+    await open(rel)
+    document.querySelector<HTMLButtonElement>('#share-note')?.click()
+  }
+  const historyFromTree = async (rel: string) => {
+    await open(rel)
+    openHistoryModal()
+  }
+
+  const revealLabel = navigator.platform.toUpperCase().includes('MAC')
+    ? 'Показать в Finder'
+    : 'Показать в проводнике'
+
+  interface TreeMenuItem {
+    label?: string
+    separator?: boolean
+    danger?: boolean
+    run?: () => void
+  }
+
+  /** Контекстное меню сайдбара (как в Obsidian). target = null — пустая область. */
+  const showTreeMenu = (x: number, y: number, target: TreeTarget | null) => {
+    document.querySelectorAll('.tree-ctx-menu').forEach((m) => m.remove())
+
+    const items: TreeMenuItem[] = []
+    if (!target || target.kind === 'folder') {
+      const dir = target ? target.rel : ''
+      items.push({ label: 'Новая заметка', run: () => void newNoteIn(dir) })
+      items.push({ label: 'Новая папка', run: () => void newFolderIn(dir) })
+    }
+    if (target?.kind === 'note') {
+      items.push({ label: 'Поделиться…', run: () => void shareFromTree(target.rel) })
+      items.push({ label: 'Открыть историю версий', run: () => void historyFromTree(target.rel) })
+    }
+    if (target) {
+      items.push({ separator: true })
+      items.push({ label: 'Дублировать', run: () => void doDuplicate(target) })
+      items.push({
+        label: 'Переименовать',
+        run: () => {
+          if (target.kind === 'note') renamingRel = target.rel
+          else renamingFolder = target.rel
+          void refreshTree()
+        }
+      })
+      items.push({
+        label: revealLabel,
+        run: () =>
+          void revealInFileManager(target.rel).catch((e) => {
+            void logFsError(`reveal(${target.rel})`, e)
+            notify('Не удалось показать файл в системе')
+          })
+      })
+      items.push({ separator: true })
+      items.push({ label: 'Удалить', danger: true, run: () => void doDelete(target) })
+    }
+
+    const menu = document.createElement('div')
+    menu.className = 'ctx-menu tree-ctx-menu'
+    for (const it of items) {
+      if (it.separator) {
+        const hr = document.createElement('div')
+        hr.className = 'ctx-sep'
+        menu.appendChild(hr)
+        continue
+      }
+      const btn = document.createElement('button')
+      btn.className = 'ctx-item' + (it.danger ? ' danger' : '')
+      btn.innerHTML = `<span>${it.label}</span>`
+      btn.addEventListener('click', () => {
+        menu.remove()
+        it.run?.()
+      })
+      menu.appendChild(btn)
+    }
+    document.body.appendChild(menu)
+    menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8))}px`
+    menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8))}px`
+
+    const close = (e: MouseEvent | KeyboardEvent) => {
+      if (e instanceof MouseEvent && menu.contains(e.target as Node)) return
+      menu.remove()
+      document.removeEventListener('mousedown', close, true)
+      document.removeEventListener('keydown', onKey, true)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close(e)
+    }
+    setTimeout(() => {
+      document.addEventListener('mousedown', close, true)
+      document.addEventListener('keydown', onKey, true)
+    }, 0)
+  }
+
+  // Правый клик по пустой области списка = операции в корне вольта.
+  treeEl.addEventListener('contextmenu', (e) => {
+    if (e.target !== treeEl) return
+    e.preventDefault()
+    selected = null
+    void refreshTree()
+    showTreeMenu(e.clientX, e.clientY, null)
   })
+  // Клик по пустой области снимает выделение — создание уйдёт в корень.
+  treeEl.addEventListener('click', (e) => {
+    if (e.target !== treeEl || !selected) return
+    selected = null
+    void refreshTree()
+  })
+
+  document
+    .querySelector('#new-folder')!
+    .addEventListener('click', () => void newFolderIn(targetDir()))
+  document
+    .querySelector('#new-note')!
+    .addEventListener('click', () => void newNoteIn(targetDir()))
 
   document.querySelector('#share-note')!.addEventListener('click', async () => {
     if (!activeNote || !session) return

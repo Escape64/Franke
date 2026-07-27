@@ -194,6 +194,24 @@ body {
   font-weight: 500;
 }
 
+/* Выделение строки сайдбара: от него считается, куда создавать новое.
+   Отличается от .active (открытая заметка) — выделить можно и папку. */
+.tree-item.selected,
+.tree-folder.selected {
+  box-shadow: inset 2px 0 0 var(--accent);
+  background: #ecebf9;
+}
+
+/* Опасный пункт контекстного меню (удаление) */
+.ctx-item.danger {
+  color: #c0392b;
+}
+
+.ctx-item.danger:hover {
+  background: #fdecea;
+  color: #a5281b;
+}
+
 .tree-rename-input {
   display: block;
   width: calc(100% - 12px);
