@@ -22,6 +22,7 @@
     "fs:allow-watch",
     "fs:allow-unwatch",
     "dialog:default",
+    "opener:allow-reveal-item-in-dir",
     {
       "identifier": "fs:scope",
       "allow": [
