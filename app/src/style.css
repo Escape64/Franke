@@ -30,6 +30,40 @@ body {
   min-width: 0;
 }
 
+/* Разделитель панелей: узкая полоса, но зона захвата шире самой линии —
+   иначе попасть по ней мышью тяжело. Ширину панелей задаёт JS. */
+.resizer {
+  flex: 0 0 5px;
+  cursor: col-resize;
+  background: transparent;
+  position: relative;
+  z-index: 5;
+}
+
+.resizer::after {
+  content: '';
+  position: absolute;
+  inset: 0 2px;
+  background: transparent;
+  transition: background 0.12s;
+}
+
+.resizer:hover::after,
+body.resizing .resizer::after {
+  background: var(--accent);
+}
+
+.resizer.hidden {
+  display: none;
+}
+
+/* Во время перетаскивания курсор не должен «мигать» над текстом,
+   а текст — выделяться. */
+body.resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
 #sidebar {
   width: 220px;
   flex-shrink: 0;

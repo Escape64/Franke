@@ -129,7 +129,8 @@ app.innerHTML = `
            </div>
            <nav id="file-tree"></nav>
            <div class="sidebar-version" id="sidebar-version"></div>
-         </aside>`
+         </aside>
+         <div class="resizer" id="sidebar-resizer" title="Потяните, чтобы изменить ширину (двойной клик — сброс)"></div>`
       : ''
   }
   <div class="main">
@@ -149,6 +150,7 @@ app.innerHTML = `
     </header>
     <div class="work-row">
       <div class="editor-wrap"><div id="editor" style="display:contents"></div></div>
+      <div class="resizer hidden" id="panel-resizer" title="Потяните, чтобы изменить ширину (двойной клик — сброс)"></div>
       <aside id="comments-panel" class="hidden">
         <div class="comments-head">
           <span>Обсуждение</span>
@@ -779,12 +781,130 @@ function panelEl(): HTMLElement {
   return document.querySelector<HTMLElement>('#comments-panel')!
 }
 
+// --- Ширина боковых панелей ---
+// Тянется мышью за разделитель, ширина переживает перезапуск (localStorage).
+// Зажимаем не только в min/max, но и по свободному месту, чтобы редактор
+// нельзя было ужать в ноль на узком окне.
+const EDITOR_MIN_WIDTH = 320
+
+function setupResizer(opts: {
+  resizer: string
+  target: string
+  storageKey: string
+  defaultWidth: number
+  min: number
+  max: number
+  /** Панель слева от разделителя растёт вправо, справа — влево. */
+  side: 'left' | 'right'
+}) {
+  const handle = document.querySelector<HTMLElement>(opts.resizer)
+  const target = document.querySelector<HTMLElement>(opts.target)
+  if (!handle || !target) return
+
+  const editor = document.querySelector<HTMLElement>('.editor-wrap')
+  /**
+   * Зажим по свободному месту применяем ТОЛЬКО когда раскладка реальна (во
+   * время перетаскивания и по ресайзу окна). На старте панель ещё скрыта, а
+   * ширины не устоялись — измерение там даёт мусор, и восстановленная ширина
+   * схлопывалась бы в минимум.
+   */
+  const apply = (w: number, withRoom = true) => {
+    let next = Math.max(opts.min, Math.min(w, opts.max))
+    if (withRoom) {
+      // Расширение панели на Δ сужает редактор ровно на Δ, поэтому предел
+      // считаем от фактической ширины редактора, а не от ширины окна.
+      const cur = target.getBoundingClientRect().width
+      const editorW = editor?.getBoundingClientRect().width ?? Number.POSITIVE_INFINITY
+      next = Math.max(opts.min, Math.min(next, editorW + cur - EDITOR_MIN_WIDTH))
+    }
+    target.style.width = `${Math.round(next)}px`
+  }
+
+  const saved = Number(localStorage.getItem(opts.storageKey))
+  /** Ширина, которую хочет пользователь. Окно может временно ужать панель,
+   *  но при обратном расширении она возвращается к этому значению. */
+  let desired = Number.isFinite(saved) && saved > 0 ? saved : opts.defaultWidth
+  apply(desired, false)
+
+  let startX = 0
+  let startWidth = 0
+
+  const onMove = (e: PointerEvent) => {
+    const delta = opts.side === 'left' ? e.clientX - startX : startX - e.clientX
+    apply(startWidth + delta)
+  }
+  const onUp = () => {
+    // Слушаем на window, а не на ручке: курсор во время протяжки уходит далеко
+    // за её пределы, и захват указателя тут лишняя точка отказа.
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    document.body.classList.remove('resizing')
+    desired = parseInt(target.style.width, 10)
+    localStorage.setItem(opts.storageKey, String(desired))
+    // CodeMirror пересчитывает раскладку сам, но после смены ширины контейнера
+    // просим измерение явно — иначе перенос строк может остаться от старой.
+    view?.requestMeasure()
+  }
+
+  handle.addEventListener('pointerdown', (e) => {
+    e.preventDefault()
+    startX = e.clientX
+    startWidth = target.getBoundingClientRect().width
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    document.body.classList.add('resizing')
+  })
+  handle.addEventListener('dblclick', () => {
+    desired = opts.defaultWidth
+    apply(desired)
+    localStorage.setItem(opts.storageKey, String(desired))
+    view?.requestMeasure()
+  })
+  // Сузили окно — панель не должна выдавливать редактор; расширили обратно —
+  // возвращаем желаемую ширину. Пересчёт откладываем на кадр: в момент события
+  // раскладка ещё старая, и замер редактора дал бы прошлые числа.
+  let raf = 0
+  window.addEventListener('resize', () => {
+    cancelAnimationFrame(raf)
+    raf = requestAnimationFrame(() => {
+      apply(desired)
+      view?.requestMeasure()
+    })
+  })
+}
+
+setupResizer({
+  resizer: '#sidebar-resizer',
+  target: '#sidebar',
+  storageKey: 'franke-sidebar-width',
+  defaultWidth: 220,
+  min: 150,
+  max: 520,
+  side: 'left'
+})
+setupResizer({
+  resizer: '#panel-resizer',
+  target: '#comments-panel',
+  storageKey: 'franke-panel-width',
+  defaultWidth: 320,
+  min: 240,
+  max: 640,
+  side: 'right'
+})
+
+/** Разделитель живёт и прячется вместе со своей панелью. */
+function panelResizerEl(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('#panel-resizer')
+}
+
 function showPanel() {
   panelEl().classList.remove('hidden')
+  panelResizerEl()?.classList.remove('hidden')
 }
 
 function hidePanel() {
   panelEl().classList.add('hidden')
+  panelResizerEl()?.classList.add('hidden')
   pendingComment = null
   pendingSuggestion = null
   focusedThreadId = null
