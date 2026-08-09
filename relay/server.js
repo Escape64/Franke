@@ -179,7 +179,7 @@ function getBlobRoom(docId) {
   let room = blobRooms.get(docId)
   if (room) return room
 
-  const onDisk = dataDir && fs.existsSync(roomFile(docId))
+  const onDisk = dataDir ? fs.existsSync(roomFile(docId)) : false
   // Новая комната появляется только в пределах квоты. Уже существующие
   // (в памяти или на диске) поднимаем всегда — иначе исчерпание лимита
   // отрезало бы людей от их же заметок.
@@ -192,7 +192,11 @@ function getBlobRoom(docId) {
     return null
   }
 
-  room = { log: [], bytes: 0, conns: new Set() }
+  // persisted — комната реально занимает место на диске. Считаем ИМЕННО такие:
+  // если увеличивать счётчик на подключении, то достаточно молча подключиться
+  // к MAX_ROOMS случайных docId (пустая комната выгружается, но счётчик не
+  // возвращается) — и создание новых комнат заблокировано до перезапуска.
+  room = { log: [], bytes: 0, conns: new Set(), persisted: onDisk }
   if (dataDir) {
     try {
       const raw = fs.readFileSync(roomFile(docId), 'utf8')
@@ -205,7 +209,6 @@ function getBlobRoom(docId) {
       if (e.code !== 'ENOENT') console.error(`шифрокомната ${docId}: не прочитан журнал:`, e)
     }
   }
-  if (!onDisk) usage.rooms++
   blobRooms.set(docId, room)
   return room
 }
@@ -267,6 +270,16 @@ function handleBlobConn(conn, docId) {
         console.warn(`шифрокомната ${docId}: на диске нет места, кадр отброшен`)
         reject(conn, 'quota')
         return
+      }
+      if (!room.persisted) {
+        // Комната становится «настоящей» только с первым принятым кадром.
+        if (usage.rooms >= MAX_ROOMS) {
+          console.warn(`шифрокомната ${docId}: достигнут потолок числа комнат, отказ`)
+          reject(conn, 'quota')
+          return
+        }
+        room.persisted = true
+        usage.rooms++
       }
       room.log.push(frame)
       room.bytes += size
