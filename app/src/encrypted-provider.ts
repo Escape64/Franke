@@ -29,7 +29,7 @@ import {
 
 const RECONNECT_MS = 1500
 
-type EventName = 'status' | 'synced'
+type EventName = 'status' | 'synced' | 'rejected'
 type Handler = (arg: unknown) => void
 
 export interface ProviderKeys {
@@ -175,6 +175,12 @@ export class EncryptedRelayProvider {
         } catch {
           // повреждённый/чужой awareness-кадр — просто пропускаем
         }
+        break
+      // Relay отказался принять правку (журнал переполнен, квота, частота).
+      // Молча проглотить нельзя: для пользователя правка выглядела бы
+      // отправленной, хотя её нет ни у кого, кроме него.
+      case 'rejected':
+        this.emit('rejected', (msg as { reason?: string }).reason ?? 'unknown')
         break
       case 'synced': {
         this.synced = true

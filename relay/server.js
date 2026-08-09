@@ -130,8 +130,42 @@ if (dataDir) fs.mkdirSync(dataDir, { recursive: true })
 
 // Лимиты против злоупотреблений публичным relay. Компакция журнала осознанно
 // отложена: relay слеп и не отличает кадр полного состояния от дельты.
-const MAX_FRAME_BYTES = 2 * 1024 * 1024 // один update-кадр
-const MAX_LOG_BYTES = 50 * 1024 * 1024 // журнал одной комнаты
+//
+// Лимит кадра сравнивается с длиной base64-строки, а не с числом байт: в
+// байтах это примерно на четверть меньше (base64 длиннее исходника на треть).
+const MAX_FRAME_BYTES = Number(process.env.MAX_FRAME_BYTES ?? 2 * 1024 * 1024) // один кадр
+const MAX_LOG_BYTES = Number(process.env.MAX_LOG_BYTES ?? 50 * 1024 * 1024) // журнал комнаты
+
+// Квоты на весь сервер: комнату может создать кто угодно, зная только адрес
+// (он публичный), поэтому без потолка посторонний забивает диск VPS.
+const MAX_ROOMS = Number(process.env.MAX_ROOMS ?? 2000)
+const MAX_TOTAL_BYTES = Number(process.env.MAX_TOTAL_BYTES ?? 2 * 1024 * 1024 * 1024)
+// Частота кадров на соединение: простое ведро, чтобы один клиент не занял
+// событийный цикл синхронными дозаписями в журнал.
+const FRAME_WINDOW_MS = 10_000
+const MAX_FRAMES_PER_WINDOW = 300
+
+/** Учёт занятого места и числа комнат — считаем один раз при старте. */
+const usage = { rooms: 0, bytes: 0 }
+if (dataDir) {
+  try {
+    for (const f of fs.readdirSync(dataDir)) {
+      if (!f.endsWith('.jsonl')) continue
+      usage.rooms++
+      usage.bytes += fs.statSync(path.join(dataDir, f)).size
+    }
+  } catch (e) {
+    console.error('не удалось посчитать занятое место:', e)
+  }
+  console.log(`журналы: комнат ${usage.rooms}, занято ${(usage.bytes / 1048576).toFixed(1)} МБ`)
+}
+
+/** Сообщить отправителю, что кадр не принят, — молчать здесь нельзя. */
+function reject(conn, reason) {
+  if (conn.readyState === conn.OPEN) {
+    conn.send(JSON.stringify({ type: 'rejected', reason }))
+  }
+}
 
 // docId приходит из URL — в имя файла только после строгой проверки формата.
 const validDocId = (id) => /^[A-Za-z0-9_-]{1,128}$/.test(id)
@@ -140,9 +174,24 @@ const roomFile = (docId) => path.join(dataDir, `${docId}.jsonl`)
 /** @type {Map<string, {log: string[], bytes: number, conns: Set<import('ws').WebSocket>}>} */
 const blobRooms = new Map()
 
+/** Возвращает комнату; null — если новую создавать нельзя (квота сервера). */
 function getBlobRoom(docId) {
   let room = blobRooms.get(docId)
   if (room) return room
+
+  const onDisk = dataDir && fs.existsSync(roomFile(docId))
+  // Новая комната появляется только в пределах квоты. Уже существующие
+  // (в памяти или на диске) поднимаем всегда — иначе исчерпание лимита
+  // отрезало бы людей от их же заметок.
+  if (!onDisk && usage.rooms >= MAX_ROOMS) {
+    console.warn(`шифрокомната ${docId}: достигнут потолок числа комнат, отказ`)
+    return null
+  }
+  if (!onDisk && usage.bytes >= MAX_TOTAL_BYTES) {
+    console.warn(`шифрокомната ${docId}: занято место на диске, отказ`)
+    return null
+  }
+
   room = { log: [], bytes: 0, conns: new Set() }
   if (dataDir) {
     try {
@@ -156,6 +205,7 @@ function getBlobRoom(docId) {
       if (e.code !== 'ENOENT') console.error(`шифрокомната ${docId}: не прочитан журнал:`, e)
     }
   }
+  if (!onDisk) usage.rooms++
   blobRooms.set(docId, room)
   return room
 }
@@ -166,10 +216,19 @@ function handleBlobConn(conn, docId) {
     return
   }
   const room = getBlobRoom(docId)
+  if (!room) {
+    reject(conn, 'quota')
+    conn.close()
+    return
+  }
   room.conns.add(conn)
 
   for (const frame of room.log) conn.send(frame)
   conn.send('{"type":"synced"}')
+
+  // Ведро частоты на соединение.
+  let windowStart = Date.now()
+  let framesInWindow = 0
 
   conn.on('message', (data) => {
     let msg
@@ -179,19 +238,39 @@ function handleBlobConn(conn, docId) {
       return
     }
     if (typeof msg.blob !== 'string') return
+
+    const now = Date.now()
+    if (now - windowStart > FRAME_WINDOW_MS) {
+      windowStart = now
+      framesInWindow = 0
+    }
+    if (++framesInWindow > MAX_FRAMES_PER_WINDOW) {
+      if (msg.type === 'update') reject(conn, 'rate')
+      return
+    }
+
     if (msg.type === 'update') {
       if (msg.blob.length > MAX_FRAME_BYTES) {
         console.warn(`шифрокомната ${docId}: кадр больше лимита, отброшен`)
+        reject(conn, 'frame-too-big')
         return
       }
       const frame = JSON.stringify({ type: 'update', seq: room.log.length + 1, blob: msg.blob })
       const size = Buffer.byteLength(frame) + 1
       if (room.bytes + size > MAX_LOG_BYTES) {
         console.warn(`шифрокомната ${docId}: журнал переполнен, кадр отброшен`)
+        // Молчать нельзя: клиент считал бы правку отправленной.
+        reject(conn, 'log-full')
+        return
+      }
+      if (usage.bytes + size > MAX_TOTAL_BYTES) {
+        console.warn(`шифрокомната ${docId}: на диске нет места, кадр отброшен`)
+        reject(conn, 'quota')
         return
       }
       room.log.push(frame)
       room.bytes += size
+      usage.bytes += size
       if (dataDir) {
         // Синхронный append сохраняет порядок кадров; трафик небольшой.
         try {

@@ -24,6 +24,7 @@ import { editorContextMenu } from './editor-menu'
 import { formattingKeymap } from './editor-commands'
 import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next'
 import { isTauri } from '@tauri-apps/api/core'
+import { EncryptedRelayProvider } from './encrypted-provider'
 import * as random from 'lib0/random'
 import {
   inviteLink,
@@ -344,6 +345,30 @@ async function activateSession(next: NoteSession, title: string) {
   docNameEl.textContent = title
 
   session.provider?.on('status', renderStatus)
+  // Отказ relay показываем один раз на сессию: он повторяется на каждой
+  // правке, а всплывашка на каждое нажатие клавиши — это уже не помощь.
+  // Событие есть только у шифрующего провайдера (у демо-комнат его нет).
+  let rejectShown = false
+  if (session.provider instanceof EncryptedRelayProvider) {
+    session.provider.on('rejected', (raw) => {
+      if (rejectShown) return
+      rejectShown = true
+      const reason = String(raw)
+      const why =
+        reason === 'log-full'
+          ? 'журнал этой заметки на сервере переполнен'
+          : reason === 'quota'
+            ? 'на сервере закончилось место'
+            : reason === 'rate'
+              ? 'слишком много правок подряд'
+              : reason === 'frame-too-big'
+                ? 'правка слишком большая'
+                : 'сервер отклонил правку'
+      notify(
+        `Правка не сохранена на сервере: ${why}. Локально она есть, но другие участники её не получат.`
+      )
+    })
+  }
   session.awareness.on('change', renderStatus)
   renderStatus()
   renderShareButton()
@@ -1294,17 +1319,17 @@ function openShareDialog(
         </div>
         <label class="share-label">Ссылка для редактирования</label>
         <div class="share-row">
-          <input class="share-link" readonly value="${inviteLink(m, 'write')}" />
+          <input class="share-link" readonly value="${escapeHtml(inviteLink(m, 'write'))}" />
           <button class="btn-secondary share-copy">Копировать</button>
         </div>
         <label class="share-label">Ссылка для комментирования</label>
         <div class="share-row">
-          <input class="share-link" readonly value="${inviteLink(m, 'comment')}" />
+          <input class="share-link" readonly value="${escapeHtml(inviteLink(m, 'comment'))}" />
           <button class="btn-secondary share-copy">Копировать</button>
         </div>
         <label class="share-label">Ссылка только для чтения</label>
         <div class="share-row">
-          <input class="share-link" readonly value="${inviteLink(m, 'read')}" />
+          <input class="share-link" readonly value="${escapeHtml(inviteLink(m, 'read'))}" />
           <button class="btn-secondary share-copy">Копировать</button>
         </div>
         <p class="share-hint">Ключи в части после # не попадают на сервер. Комментатор может оставлять комментарии и предлагать правки, но не редактировать текст напрямую. Читатель видит документ и курсоры, но ничего не меняет.</p>
