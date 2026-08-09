@@ -144,8 +144,8 @@ app.innerHTML = `
       <button id="mention-bell" class="hidden" title="Упоминания вас">🔔 <span id="mention-count">0</span></button>
       <span class="status" id="status"><span class="indicator"></span><span id="status-text">подключение…</span></span>
       <span class="user-badge">
-        <span class="dot" style="background:${user.color}"></span>
-        <input id="user-name" value="${user.name}" title="Ваше имя (видно другим участникам)" />
+        <span class="dot" id="user-dot"></span>
+        <input id="user-name" title="Ваше имя (видно другим участникам)" />
       </span>
     </header>
     <div class="work-row">
@@ -167,6 +167,10 @@ const docNameEl = document.querySelector<HTMLElement>('#doc-name')!
 const statusEl = document.querySelector<HTMLElement>('#status')!
 const statusText = document.querySelector<HTMLElement>('#status-text')!
 const nameInput = document.querySelector<HTMLInputElement>('#user-name')!
+// Значение и цвет — свойствами: имя пользователь вводит сам, и кавычка в нём
+// разрывала бы атрибут в шаблоне.
+nameInput.value = user.name
+document.querySelector<HTMLElement>('#user-dot')!.style.background = user.color
 
 nameInput.addEventListener('input', () => {
   const name = nameInput.value.trim() || user.name
@@ -271,14 +275,39 @@ function toggleParticipants() {
   const render = () => {
     const states = session!.awareness.getStates()
     const localId = session!.awareness.clientID
-    const rows = [...states.entries()].map(([id, st]) => {
+    // Строки строим узлами, а не разметкой: и имя, и цвет приходят из
+    // awareness, который не подписывается — их даёт любой подключившийся.
+    pop.textContent = ''
+    const headEl = document.createElement('div')
+    headEl.className = 'participants-head'
+    headEl.textContent = `Участники · ${states.size}`
+    pop.appendChild(headEl)
+
+    if (states.size === 0) {
+      const empty = document.createElement('div')
+      empty.className = 'participants-empty'
+      empty.textContent = 'пока никого'
+      pop.appendChild(empty)
+      return
+    }
+    for (const [id, st] of states.entries()) {
       const u = (st as { user?: { name?: string; color?: string } }).user ?? {}
-      const me = id === localId ? ' <span class="participant-me">(вы)</span>' : ''
-      return `<div class="participant"><span class="dot" style="background:${u.color ?? '#888'}"></span><span>${escapeHtml(u.name ?? 'аноним')}${me}</span></div>`
-    })
-    pop.innerHTML =
-      `<div class="participants-head">Участники · ${states.size}</div>` +
-      (rows.join('') || '<div class="participants-empty">пока никого</div>')
+      const row = document.createElement('div')
+      row.className = 'participant'
+      const dot = document.createElement('span')
+      dot.className = 'dot'
+      dot.style.background = u.color ?? '#888'
+      const label = document.createElement('span')
+      label.textContent = u.name ?? 'аноним'
+      row.append(dot, label)
+      if (id === localId) {
+        const mine = document.createElement('span')
+        mine.className = 'participant-me'
+        mine.textContent = ' (вы)'
+        row.appendChild(mine)
+      }
+      pop.appendChild(row)
+    }
   }
   render()
 
@@ -605,13 +634,7 @@ function suggestionCard(s: SuggestionView): HTMLElement {
   card.className = 'suggest-card'
   card.setAttribute('data-suggest-card', s.id)
 
-  const head = document.createElement('div')
-  head.className = 'comment-msg-head'
-  head.innerHTML = `
-    <span class="comment-author" style="color:${s.color}">${escapeHtml(s.author)} предлагает</span>
-    <span class="comment-time">${fmtTime(s.ts)}</span>
-  `
-  card.appendChild(head)
+  card.appendChild(authorHead(s.author, s.color, s.ts, ' предлагает'))
 
   const diff = document.createElement('div')
   diff.className = 'suggest-diff'
@@ -951,6 +974,30 @@ function fmtTime(ts: number): string {
   })
 }
 
+/**
+ * Шапка сообщения: имя автора и время.
+ *
+ * Цвет назначается СВОЙСТВОМ, а не подстановкой в строку разметки. Он приходит
+ * из CRDT и awareness, то есть от другого участника: в `style="color:${...}"`
+ * его кавычка закрывала бы атрибут и позволяла вставить свой HTML. Через
+ * `style.color` невалидное значение просто отбрасывается движком CSS.
+ * Awareness вдобавок не подписывается, поэтому подсунуть цвет мог даже
+ * участник со ссылкой «только для чтения».
+ */
+function authorHead(author: string, color: string, ts: number, suffix = ''): HTMLElement {
+  const head = document.createElement('div')
+  head.className = 'comment-msg-head'
+  const name = document.createElement('span')
+  name.className = 'comment-author'
+  name.style.color = color
+  name.textContent = author + suffix
+  const time = document.createElement('span')
+  time.className = 'comment-time'
+  time.textContent = fmtTime(ts)
+  head.append(name, time)
+  return head
+}
+
 function renderCommentsPanel(views: ThreadView[]) {
   const list = document.querySelector<HTMLElement>('#comments-list')!
   const openCount = views.filter((v) => !v.resolved).length
@@ -1033,12 +1080,7 @@ function threadCard(t: ThreadView): HTMLElement {
   for (const m of t.messages) {
     const msg = document.createElement('div')
     msg.className = 'comment-msg'
-    const head = document.createElement('div')
-    head.className = 'comment-msg-head'
-    head.innerHTML = `
-      <span class="comment-author" style="color:${m.color}">${escapeHtml(m.author)}</span>
-      <span class="comment-time">${fmtTime(m.ts)}</span>
-    `
+    const head = authorHead(m.author, m.color, m.ts)
     const body = document.createElement('div')
     body.className = 'comment-text'
     body.appendChild(renderTextWithMentions(m.text, names, me))
@@ -1163,14 +1205,18 @@ function askConfirm(message: string, okLabel = 'Продолжить'): Promise<
     overlay.className = 'history-overlay'
     overlay.innerHTML = `
       <div class="history-modal ask-modal">
-        <p class="ask-message">${message}</p>
+        <p class="ask-message"></p>
         <div class="history-actions">
           <span class="spacer"></span>
           <button class="btn-secondary" data-ask="cancel">Отмена</button>
-          <button class="btn-primary" data-ask="ok">${okLabel}</button>
+          <button class="btn-primary" data-ask="ok"></button>
         </div>
       </div>
     `
+    // textContent, а не разметка: сюда приходят имена файлов и папок, а они
+    // могут прийти из импорта или чужого вольта — то есть не выдуманы хозяином.
+    overlay.querySelector('.ask-message')!.textContent = message
+    overlay.querySelector('[data-ask="ok"]')!.textContent = okLabel
     document.body.appendChild(overlay)
     let done = false
     const finish = (v: boolean) => {
@@ -1193,13 +1239,14 @@ function notify(message: string): void {
   overlay.className = 'history-overlay'
   overlay.innerHTML = `
     <div class="history-modal ask-modal">
-      <p class="ask-message">${message}</p>
+      <p class="ask-message"></p>
       <div class="history-actions">
         <span class="spacer"></span>
         <button class="btn-primary" data-ask="ok">ОК</button>
       </div>
     </div>
   `
+  overlay.querySelector('.ask-message')!.textContent = message
   document.body.appendChild(overlay)
   const close = () => overlay.remove()
   overlay.querySelector('[data-ask="ok"]')!.addEventListener('click', close)
