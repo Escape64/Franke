@@ -25,6 +25,7 @@ import { formattingKeymap } from './editor-commands'
 import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next'
 import { isTauri } from '@tauri-apps/api/core'
 import { EncryptedRelayProvider } from './encrypted-provider'
+import { iconSvg, iconEl } from './icons'
 import * as random from 'lib0/random'
 import {
   inviteLink,
@@ -121,11 +122,11 @@ app.innerHTML = `
              <button id="vault-switch" class="vault-switch" title="Сменить вольт">
                <span id="vault-name"></span>
                <span id="vault-obsidian" class="obsidian-badge hidden" title="Вольт Obsidian — Franke работает с ним напрямую">◆</span>
-               <span class="vault-caret">▾</span>
+               <span class="vault-caret">${iconSvg('chevronDown', 16)}</span>
              </button>
              <span class="sidebar-actions">
-               <button id="new-note" title="Новая заметка"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.4 2.6a2.1 2.1 0 0 1 3 3L13 14l-4 1 1-4Z"/></svg></button>
-               <button id="new-folder" title="Новая папка"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><line x1="12" y1="10" x2="12" y2="16"/><line x1="9" y1="13" x2="15" y2="13"/></svg></button>
+               <button id="new-note" title="Новая заметка">${iconSvg('noteAdd')}</button>
+               <button id="new-folder" title="Новая папка">${iconSvg('newFolder')}</button>
              </span>
            </div>
            <nav id="file-tree"></nav>
@@ -138,11 +139,11 @@ app.innerHTML = `
     <header>
       <span class="logo">Franke</span>
       <span class="doc-name" id="doc-name"></span>
-      ${inTauri ? '<button id="rename-note" title="Переименовать">✎</button>' : ''}
+      ${inTauri ? `<button id="rename-note" title="Переименовать">${iconSvg('edit')}</button>` : ''}
       ${inTauri ? '<button id="share-note" title="Поделиться заметкой">Поделиться</button>' : ''}
       <span class="spacer"></span>
-      <button id="history-btn" title="История версий">🕐</button>
-      <button id="mention-bell" class="hidden" title="Упоминания вас">🔔 <span id="mention-count">0</span></button>
+      <button id="history-btn" title="История версий">${iconSvg('history')}</button>
+      <button id="mention-bell" class="hidden" title="Упоминания вас">${iconSvg('bell')}<span id="mention-count">0</span></button>
       <span class="status" id="status"><span class="indicator"></span><span id="status-text">подключение…</span></span>
       <span class="user-badge">
         <span class="dot" id="user-dot"></span>
@@ -155,7 +156,7 @@ app.innerHTML = `
       <aside id="comments-panel" class="hidden">
         <div class="comments-head">
           <span>Обсуждение</span>
-          <button id="comments-close" title="Скрыть">×</button>
+          <button id="comments-close" title="Скрыть">${iconSvg('close', 16)}</button>
         </div>
         <div id="suggestions-list"></div>
         <div id="comments-list"></div>
@@ -741,7 +742,7 @@ function openHistoryModal() {
     <div class="history-modal">
       <div class="history-head">
         <span>История версий</span>
-        <button id="history-close" title="Закрыть">×</button>
+        <button id="history-close" title="Закрыть">${iconSvg('close', 16)}</button>
       </div>
       <div class="history-meta">
         <span id="history-label"></span>
@@ -1315,7 +1316,7 @@ function openShareDialog(
       <div class="history-modal share-modal">
         <div class="history-head">
           <span>Поделиться заметкой</span>
-          <button id="share-close" title="Закрыть">×</button>
+          <button id="share-close" title="Закрыть">${iconSvg('close', 16)}</button>
         </div>
         <label class="share-label">Ссылка для редактирования</label>
         <div class="share-row">
@@ -1439,9 +1440,9 @@ function mountLanding() {
         <div class="landing-logo">Franke</div>
         <p class="landing-tagline">Заметки, которые живут у вас на диске, — с совместным редактированием в реальном времени. Без облака: всё, что уходит в сеть, зашифровано, и прочитать это можем только вы и те, с кем вы поделились.</p>
         <div class="landing-downloads">
-          <a class="landing-btn" href="${RELEASES_URL}">⬇ macOS (.dmg)</a>
-          <a class="landing-btn" href="${RELEASES_URL}">⬇ Windows (.exe)</a>
-          <a class="landing-btn" href="${RELEASES_URL}">⬇ Linux (.AppImage / .deb)</a>
+          <a class="landing-btn" href="${RELEASES_URL}">${iconSvg('download', 16)} macOS (.dmg)</a>
+          <a class="landing-btn" href="${RELEASES_URL}">${iconSvg('download', 16)} Windows (.exe)</a>
+          <a class="landing-btn" href="${RELEASES_URL}">${iconSvg('download', 16)} Linux (.AppImage / .deb)</a>
         </div>
         <p class="landing-note">macOS при первом запуске: правый клик по приложению → «Открыть» (сборка пока без подписи Apple). Windows: «Подробнее» → «Выполнить в любом случае».</p>
         <p class="landing-guest">Получили ссылку на заметку? Просто откройте её — редактор работает прямо в браузере, устанавливать ничего не нужно.</p>
@@ -1677,7 +1678,11 @@ async function startVaultMode() {
     const isSel = selected?.kind === 'folder' && selected.rel === rel
     row.className = 'tree-folder' + (isSel ? ' selected' : '')
     row.style.paddingLeft = indent
-    row.textContent = `${collapsed.has(rel) ? '▸' : '▾'} ${baseOf(rel)}`
+    // Узлами, а не строкой: рядом с иконкой лежит имя папки с диска.
+    row.append(
+      iconEl(collapsed.has(rel) ? 'chevronRight' : 'chevronDown', 16),
+      document.createTextNode(baseOf(rel))
+    )
     row.addEventListener('click', () => {
       selected = { kind: 'folder', rel }
       if (collapsed.has(rel)) collapsed.delete(rel)

@@ -19,6 +19,7 @@ import { EditorState, StateEffect, StateField, type Range } from '@codemirror/st
 import { HighlightStyle, syntaxHighlighting, syntaxTree } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 import type { SyntaxNode } from '@lezer/common'
+import { iconEl } from './icons'
 
 // --- Аннотации (комментарии/предложения) внутри таблиц ---
 // Таблица — БЛОЧНАЯ replace-декорация, поэтому обычные mark-декорации подсветки
@@ -1090,7 +1091,7 @@ class TableWidget extends WidgetType {
         const h = document.createElement('span')
         h.className = `cm-table-handle cm-table-handle-${kind}`
         h.contentEditable = 'false'
-        h.textContent = '⠿'
+        h.appendChild(iconEl('drag', 14))
         h.title = kind === 'col' ? 'Столбец — правый клик для меню' : 'Строка — правый клик для меню'
         h.addEventListener('mousedown', (e) => {
           e.preventDefault() // не уводим каретку в ячейку
