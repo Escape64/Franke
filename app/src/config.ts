@@ -16,15 +16,44 @@ const RELAY_STORAGE_KEY = 'franke-relay-url'
  * Адрес relay. Приоритет: ?relay= (из ссылки, запоминается в localStorage) >
  * ранее сохранённый > build-env VITE_RELAY_URL > дефолт localhost.
  */
+/** Адресом relay может быть только WebSocket-URL — и ничего больше. */
+function isValidRelay(url: string): boolean {
+  try {
+    const p = new URL(url)
+    return p.protocol === 'ws:' || p.protocol === 'wss:'
+  } catch {
+    return false
+  }
+}
+
+function sameHost(a: string, b: string): boolean {
+  try {
+    return new URL(a).host === new URL(b).host
+  } catch {
+    return false
+  }
+}
+
 export function relayUrl(): string {
   try {
     const fromQuery = new URLSearchParams(location.search).get('relay')
-    if (fromQuery) {
-      localStorage.setItem(RELAY_STORAGE_KEY, fromQuery)
+    if (fromQuery && isValidRelay(fromQuery)) {
+      const saved = localStorage.getItem(RELAY_STORAGE_KEY)
+      // Запоминаем только первый адрес или тот же самый. Чужая ссылка с другим
+      // relay работает в своей вкладке (URL с ?relay= переживает перезагрузку),
+      // но НЕ переключает клиента навсегда: иначе одна ссылка уводила бы на
+      // чужой сервер все последующие документы, включая свои.
+      if (!saved || sameHost(saved, fromQuery)) {
+        localStorage.setItem(RELAY_STORAGE_KEY, fromQuery)
+      } else {
+        console.warn('franke: relay из ссылки применён только к этой вкладке')
+      }
       return fromQuery
     }
     const saved = localStorage.getItem(RELAY_STORAGE_KEY)
-    if (saved) return saved
+    // Сохранённое значение тоже проверяем: оно могло попасть туда до проверок.
+    if (saved && isValidRelay(saved)) return saved
+    if (saved) localStorage.removeItem(RELAY_STORAGE_KEY)
   } catch {
     // location/localStorage недоступны (напр. SSR) — падаем на дефолты ниже.
   }
