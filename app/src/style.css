@@ -117,8 +117,9 @@ body.resizing {
 }
 
 .vault-caret {
+  display: inline-flex;
+  align-items: center;
   color: var(--muted);
-  font-size: 11px;
 }
 
 .obsidian-badge {
@@ -161,7 +162,9 @@ body.resizing {
 }
 
 .tree-folder {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   width: 100%;
   text-align: left;
   border: none;
@@ -422,7 +425,7 @@ body.resizing {
 .comments-head button {
   border: none;
   background: transparent;
-  font-size: 20px;
+  padding: 2px;
   line-height: 1;
   color: var(--muted);
   cursor: pointer;
@@ -1273,7 +1276,8 @@ header .spacer {
 }
 
 .ctx-chevron {
-  font-size: 16px;
+  display: inline-flex;
+  align-items: center;
   line-height: 1;
 }
 
@@ -1429,4 +1433,49 @@ header .spacer {
 
 .cm-td-selected {
   background: #f2effc;
+}
+
+/* --- Иконки (Material Symbols, встроены inline-SVG; см. icons.ts) --- */
+.icon {
+  flex: none;
+  display: block;
+  fill: currentColor;
+}
+
+/* Кнопки с иконкой и подписью: выравниваем по центру и даём зазор. */
+.cm-comment-add-btn,
+.cm-suggest-add-btn,
+.landing-btn,
+#mention-bell,
+.tree-folder {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Кнопки-иконки без подписи: содержимое строго по центру. */
+#history-btn,
+#rename-note,
+.comments-head button,
+.history-head button,
+.sidebar-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Замок «включено шифрование» в строке статуса */
+#status-lock {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+}
+
+#status-lock.hidden {
+  display: none;
+}
+
+/* Пункт меню с иконкой слева */
+.ctx-item .icon {
+  margin-right: 2px;
 }

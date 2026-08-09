@@ -12,6 +12,7 @@ import {
 import { StateField, StateEffect, RangeSetBuilder } from '@codemirror/state'
 import type { ThreadView } from './comments'
 import { tableSelectionRect, tableSelectionRange } from './live-markdown'
+import { iconEl, type IconName } from './icons'
 
 /** Эффект — заменить набор подсветок (пересчитывается снаружи из Y.Doc). */
 export const setCommentRanges = StateEffect.define<ThreadView[]>()
@@ -79,8 +80,12 @@ class SelectionActions implements PluginValue {
     this.box.className = 'cm-selection-actions'
     this.box.style.display = 'none'
     this.box.append(
-      this.button('cm-comment-add-btn', '💬 Комментировать', (f, t) => this.cb.onSelectionComment(f, t)),
-      this.button('cm-suggest-add-btn', '✏️ Предложить', (f, t) => this.cb.onSelectionSuggest(f, t))
+      this.button('cm-comment-add-btn', 'comment', 'Комментировать', (f, t) =>
+        this.cb.onSelectionComment(f, t)
+      ),
+      this.button('cm-suggest-add-btn', 'suggest', 'Предложить', (f, t) =>
+        this.cb.onSelectionSuggest(f, t)
+      )
     )
     document.body.appendChild(this.box)
     // Слушаем в ФАЗЕ ПЕРЕХВАТА: DOM таблицы гасит mousedown/mouseup (иначе CM
@@ -94,10 +99,15 @@ class SelectionActions implements PluginValue {
     document.addEventListener('selectionchange', this.onSelChange)
   }
 
-  private button(cls: string, label: string, run: (from: number, to: number) => void): HTMLButtonElement {
+  private button(
+    cls: string,
+    icon: IconName,
+    label: string,
+    run: (from: number, to: number) => void
+  ): HTMLButtonElement {
     const b = document.createElement('button')
     b.className = cls
-    b.textContent = label
+    b.append(iconEl(icon, 16), document.createTextNode(label))
     // mousedown + preventDefault: редактор не теряет фокус, выделение цело.
     b.onmousedown = (e) => {
       e.preventDefault()

@@ -3,6 +3,7 @@
 // поддерживает один уровень вложенных подменю. Гейт на readOnly — читателю и
 // комментатору меню правки текста не показываем.
 import { EditorView } from '@codemirror/view'
+import { iconSvg } from './icons'
 import {
   wrapSelection,
   toggleLinePrefix,
@@ -118,7 +119,7 @@ function buildMenu(
     const tail = it.shortcut
       ? `<span class="ctx-shortcut">${it.shortcut}</span>`
       : it.submenu
-        ? `<span class="ctx-chevron">›</span>`
+        ? `<span class="ctx-chevron">${iconSvg('chevronRight', 16)}</span>`
         : ''
     btn.innerHTML = `<span>${it.label}</span>${tail}`
     if (it.submenu) {
