@@ -25,7 +25,7 @@ import { formattingKeymap } from './editor-commands'
 import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next'
 import { isTauri } from '@tauri-apps/api/core'
 import { EncryptedRelayProvider } from './encrypted-provider'
-import { iconSvg, iconEl } from './icons'
+import { iconSvg, iconEl, type IconName } from './icons'
 import * as random from 'lib0/random'
 import {
   inviteLink,
@@ -144,7 +144,7 @@ app.innerHTML = `
       <span class="spacer"></span>
       <button id="history-btn" title="История версий">${iconSvg('history')}</button>
       <button id="mention-bell" class="hidden" title="Упоминания вас">${iconSvg('bell')}<span id="mention-count">0</span></button>
-      <span class="status" id="status"><span class="indicator"></span><span id="status-text">подключение…</span></span>
+      <span class="status" id="status"><span class="indicator"></span><span id="status-text">подключение…</span><span id="status-lock" class="hidden" title="Сквозное шифрование включено">${iconSvg('lock', 14)}</span></span>
       <span class="user-badge">
         <span class="dot" id="user-dot"></span>
         <input id="user-name" title="Ваше имя (видно другим участникам)" />
@@ -248,8 +248,12 @@ const renderStatus = () => {
       ? ' · комментирование'
       : ' · только чтение'
   statusText.textContent = connected
-    ? `онлайн · участников: ${peers}${session.share ? ' · 🔒' : ''}${role}`
+    ? `онлайн · участников: ${peers}${role}`
     : 'нет связи с relay'
+  // Замок — узел рядом с текстом: сам текст ставится через textContent.
+  document
+    .querySelector('#status-lock')
+    ?.classList.toggle('hidden', !(connected && session.share))
 }
 
 const renderShareButton = () => {
@@ -1348,7 +1352,9 @@ function openShareDialog(
         const input = btn.previousElementSibling as HTMLInputElement
         const ok = await copyText(input.value)
         const orig = btn.textContent
-        btn.textContent = ok ? 'Скопировано ✓' : 'Не вышло'
+        btn.textContent = ''
+    if (ok) btn.append(iconEl('check', 14), document.createTextNode('Скопировано'))
+    else btn.textContent = 'Не вышло'
         btn.classList.toggle('copied', ok)
         setTimeout(() => {
           btn.textContent = orig
@@ -2150,12 +2156,14 @@ async function startVaultMode() {
     const cur = getVaultRoot()
     const nameOf = (p: string) => p.replace(/\/+$/, '').slice(p.replace(/\/+$/, '').lastIndexOf('/') + 1)
     const items: MenuRow[] = recentVaults().map((p) => ({
-      label: (p === cur ? '✓ ' : '') + nameOf(p),
+      label: nameOf(p),
+      icon: p === cur ? 'check' : undefined,
       sub: p,
       run: () => void switchVault(p)
     }))
     items.push({
-      label: '📂 Открыть папку…',
+      label: 'Открыть папку…',
+      icon: 'folderOpen',
       run: async () => {
         const picked = await pickVaultFolder()
         if (picked) await switchVault(picked)
@@ -2173,6 +2181,8 @@ async function startVaultMode() {
 interface MenuRow {
   label: string
   sub?: string
+  /** Иконка слева; в label её класть нельзя — он экранируется. */
+  icon?: IconName
   run: () => void
 }
 
@@ -2184,7 +2194,10 @@ function showSimpleMenu(anchor: HTMLElement, items: MenuRow[]) {
   for (const it of items) {
     const b = document.createElement('button')
     b.className = 'ctx-item'
-    b.innerHTML = `<span>${escapeHtml(it.label)}</span>${it.sub ? `<span class="ctx-shortcut">${escapeHtml(it.sub)}</span>` : ''}`
+    b.innerHTML =
+      (it.icon ? iconSvg(it.icon, 16) : '') +
+      `<span>${escapeHtml(it.label)}</span>` +
+      (it.sub ? `<span class="ctx-shortcut">${escapeHtml(it.sub)}</span>` : '')
     b.addEventListener('click', () => {
       menu.remove()
       it.run()

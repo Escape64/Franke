@@ -1276,7 +1276,8 @@ header .spacer {
 }
 
 .ctx-chevron {
-  font-size: 16px;
+  display: inline-flex;
+  align-items: center;
   line-height: 1;
 }
 
@@ -1461,4 +1462,20 @@ header .spacer {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+/* Замок «включено шифрование» в строке статуса */
+#status-lock {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+}
+
+#status-lock.hidden {
+  display: none;
+}
+
+/* Пункт меню с иконкой слева */
+.ctx-item .icon {
+  margin-right: 2px;
 }
